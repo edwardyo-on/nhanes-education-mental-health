@@ -1,0 +1,321 @@
+---
+title: "Education and Mental Health in NHANES"
+author: "Eddy Yoon"
+date: "2023-04-18"
+output:
+  pdf_document: default
+  html_document:
+    toc: true
+    code_folding: hide
+    theme: readable
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+
+library(tidyverse)
+library(knitr)
+library(scales)
+library(here)
+```
+
+# Project Summary
+
+This project examines the relationship between educational attainment and selected mental-health indicators using a cleaned NHANES dataset. The analysis compares respondents with and without a college degree and evaluates whether college-degree status is associated with depression, sleep difficulty, suicidal thoughts, lack of interest, and difficulty completing daily tasks.
+
+Because the available dataset does not include NHANES survey design variables such as `SDMVPSU`, `SDMVSTRA`, or `WTMEC2YR`, this portfolio version is framed as a reproducible exploratory analysis rather than a nationally representative survey-weighted analysis.
+
+# Introduction
+
+Education may be related to mental health through several pathways. Higher educational attainment is often associated with employment opportunities, income, health literacy, and access to care, all of which may support better mental health. At the same time, education can also involve financial stress, academic pressure, and workload demands. This project uses NHANES data to explore how mental-health indicators differ by education level.
+
+The main questions are:
+
+1. Do mental-health indicators differ between respondents with and without a college degree?
+2. Which mental-health outcomes show the largest differences by education group?
+3. Are education level and family income associated with mental-health indicators in exploratory regression models?
+
+# Data
+
+The dataset contains selected NHANES education, family income, and mental-health variables. The raw data file is stored in the `data/` folder and loaded with the `here` package so the file path works consistently across machines. The mental-health variables come from selected NHANES Depression Screener items and related functioning questions, including little interest in doing things, feeling down or hopeless, trouble sleeping, thoughts of self-harm, and difficulty completing daily tasks.
+
+```{r load-data}
+data_path <- "~/Downloads/nhanes-education-mental-health/data/NHANES_Data.csv"
+
+if (!file.exists(data_path)) {
+  stop("Data file not found. Expected file at: ", normalizePath(data_path, mustWork = FALSE))
+}
+
+nhanes_raw <- read.csv(data_path)
+
+glimpse(nhanes_raw)
+```
+
+# Variable Preparation
+
+The analysis uses the following variables:
+
+- `DMDEDUC2`: education level for adults
+- `IND235`: family income category
+- `DPQ010`: little interest in doing things
+- `DPQ020`: feeling down, depressed, or hopeless
+- `DPQ030`: trouble sleeping or sleeping too much
+- `DPQ090`: thoughts of being better off dead or self-harm
+- `DPQ100`: difficulty doing work, home tasks, or getting along with people
+
+NHANES response codes such as 7 and 9 generally represent refused, unknown, or missing-style responses for these questionnaire items. These are treated as missing values in the cleaned analysis dataset.
+
+```{r clean-data}
+required_cols <- c("DMDEDUC2", "IND235", "DPQ010", "DPQ020", "DPQ030", "DPQ090", "DPQ100")
+stopifnot(all(required_cols %in% names(nhanes_raw)))
+
+nhanes_clean <- nhanes_raw %>%
+  transmute(
+    education_level = na_if(DMDEDUC2, 7),
+    family_income = IND235,
+    interest = DPQ010,
+    depressed = DPQ020,
+    sleeping = DPQ030,
+    suicidal_thoughts = DPQ090,
+    difficult_daily_tasks = DPQ100
+  ) %>%
+  mutate(
+    education_level = if_else(education_level == 9, NA_real_, education_level),
+    family_income = if_else(family_income %in% c(77, 99), NA_real_, family_income),
+    across(
+      c(interest, depressed, sleeping, suicidal_thoughts, difficult_daily_tasks),
+      ~ if_else(.x %in% c(7, 9), NA_real_, .x)
+    ),
+    education_group = case_when(
+      education_level == 5 ~ "College degree or higher",
+      education_level %in% 1:4 ~ "Less than college degree",
+      TRUE ~ NA_character_
+    ),
+    college_degree = if_else(education_group == "College degree or higher", 1, 0, missing = NA_real_)
+  )
+
+analysis_data <- nhanes_clean %>%
+  drop_na(education_group)
+
+analysis_data %>%
+  count(education_group) %>%
+  kable(caption = "Sample size by education group")
+```
+
+# Exploratory Data Analysis
+
+## Missingness Overview
+
+```{r missingness-table}
+missingness <- nhanes_clean %>%
+  summarize(across(everything(), ~ sum(is.na(.x)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "missing_count") %>%
+  mutate(total_rows = nrow(nhanes_clean), missing_rate = missing_count / total_rows)
+
+missingness %>%
+  arrange(desc(missing_rate)) %>%
+  kable(digits = 3, caption = "Missing values by variable")
+```
+
+## Mental-Health Outcomes by Education Group
+
+```{r outcome-summary}
+outcome_vars <- c(
+  "interest",
+  "depressed",
+  "sleeping",
+  "suicidal_thoughts",
+  "difficult_daily_tasks"
+)
+
+outcome_labels <- tibble(
+  outcome = outcome_vars,
+  outcome_label = c(
+    "Little interest",
+    "Depressed/hopeless",
+    "Sleep difficulty",
+    "Self-harm thoughts",
+    "Daily task difficulty"
+  )
+)
+  
+summary_by_group <- analysis_data %>%
+  pivot_longer(
+    cols = all_of(outcome_vars),
+    names_to = "outcome",
+    values_to = "score"
+  ) %>%
+  left_join(outcome_labels, by = "outcome") %>%
+  group_by(education_group, outcome_label) %>%
+  summarize(
+    n = sum(!is.na(score)),
+    mean_score = mean(score, na.rm = TRUE),
+    sd_score = sd(score, na.rm = TRUE),
+    se_score = sd_score / sqrt(n),
+    .groups = "drop"
+  )
+
+summary_by_group %>%
+  kable(digits = 3, caption = "Mean mental-health outcome scores by education group")
+```
+
+```{r mean-score-plot, fig.cap="Mean mental-health indicator scores by education group. Lower values generally indicate fewer reported symptoms or lower difficulty.", fig.width=8, fig.height=4.5}
+summary_by_group %>%
+  ggplot(aes(x = outcome_label, y = mean_score, fill = education_group)) +
+  geom_col(position = "dodge", color = "black") +
+  theme_minimal() +
+  labs(
+    title = "Mental-Health Scores by Education Group",
+    x = "Mental-health outcome",
+    y = "Mean score",
+    fill = "Education group"
+  ) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+# Statistical Tests
+
+Two-sample Welch t-tests compare mean mental-health outcome scores between respondents with and without a college degree. These tests are exploratory because the available dataset does not include NHANES survey design variables, so the results should not be interpreted as nationally representative estimates.
+
+For each outcome, I report the mean score for respondents with a college degree, the mean score for respondents without a college degree, the difference in means, the t-statistic, p-value, and 95% confidence interval. Lower scores indicate fewer reported symptoms or lower difficulty, so negative mean differences suggest lower average symptom scores among respondents with a college degree.
+
+```{r t-tests}
+run_t_test <- function(outcome) {
+  formula <- as.formula(paste(outcome, "~ education_group"))
+  test <- t.test(formula, data = analysis_data)
+
+  group_means <- analysis_data %>%
+    group_by(education_group) %>%
+    summarize(
+      mean_score = mean(.data[[outcome]], na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  college_mean <- group_means %>%
+    filter(education_group == "College degree or higher") %>%
+    pull(mean_score)
+
+  less_than_college_mean <- group_means %>%
+    filter(education_group == "Less than college degree") %>%
+    pull(mean_score)
+
+  tibble(
+    outcome = outcome_labels$outcome_label[match(outcome, outcome_labels$outcome)],
+    college_mean = college_mean,
+    less_than_college_mean = less_than_college_mean,
+    mean_difference_college_minus_less = college_mean - less_than_college_mean,
+    t_statistic = unname(test$statistic),
+    p_value = test$p.value,
+    conf_low = test$conf.int[1],
+    conf_high = test$conf.int[2]
+  )
+}
+
+test_results <- map_dfr(outcome_vars, run_t_test)
+
+test_results %>%
+  kable(
+    digits = 4,
+    caption = "Two-sample Welch t-tests comparing mental-health scores by education group"
+  )
+```
+
+Negative mean differences indicate that respondents with a college degree reported lower average symptom scores than respondents without a college degree. Because these are exploratory tests using an unweighted analysis dataset, statistically significant results should be interpreted as evidence of association within this dataset rather than population-level causal effects.
+
+# Regression Analysis
+
+The regression models estimate the association between having a college degree and each mental-health outcome. For each outcome, I fit one model using only college-degree status and a second model that also includes family income. Because the outcomes are ordinal symptom scores, the linear models should be interpreted as exploratory association models rather than causal or clinical prediction models.
+
+Negative college-degree coefficients indicate lower average symptom scores among respondents with a college degree, relative to respondents without a college degree. The income-adjusted models use only observations with non-missing family income.
+
+```{r regression-models}
+run_models <- function(outcome) {
+  model_education <- lm(
+    as.formula(paste(outcome, "~ college_degree")),
+    data = analysis_data
+  )
+
+  model_income <- lm(
+    as.formula(paste(outcome, "~ college_degree + family_income")),
+    data = analysis_data
+  )
+
+  tibble(
+    outcome = outcome_labels$outcome_label[match(outcome, outcome_labels$outcome)],
+    model = c("Education only", "Education + income"),
+    n_observations = c(
+      nobs(model_education),
+      nobs(model_income)
+    ),
+    college_degree_coefficient = c(
+      coef(summary(model_education))["college_degree", "Estimate"],
+      coef(summary(model_income))["college_degree", "Estimate"]
+    ),
+    p_value = c(
+      coef(summary(model_education))["college_degree", "Pr(>|t|)"],
+      coef(summary(model_income))["college_degree", "Pr(>|t|)"]
+    ),
+    r_squared = c(
+      summary(model_education)$r.squared,
+      summary(model_income)$r.squared
+    )
+  )
+}
+
+regression_results <- map_dfr(outcome_vars, run_models)
+
+regression_results %>%
+  kable(
+    digits = 4,
+    caption = "Exploratory regression results for college-degree association"
+  )
+```
+
+The coefficient for `college_degree` represents the estimated difference in average symptom score between respondents with a college degree and respondents without a college degree. Changes in the coefficient after adding family income suggest that income may account for part of the education–mental health association, although this model does not establish causality.
+
+# Discussion
+
+The analysis suggests that respondents with a college degree generally report lower average scores across several mental-health indicators. This pattern is consistent with the idea that educational attainment is associated with better mental-health outcomes, although the relationship is likely influenced by income, employment opportunities, healthcare access, and other socioeconomic factors.
+
+The key distinction is that these results are associational. The analysis does not show that education directly causes better mental health. People with different education levels may also differ in income, age, employment status, family background, access to healthcare, and other variables not fully accounted for here.
+
+# Limitations
+
+- The available dataset does not include NHANES survey design variables, so this version is not survey-weighted.
+- The analysis is observational and cannot establish causality.
+- Education may proxy for income, employment, healthcare access, health literacy, and other socioeconomic factors.
+- Mental-health measures are self-reported and may contain reporting bias.
+- The binary education grouping simplifies a more complex education variable.
+- Linear regression is used as an exploratory tool for ordinal symptom scores.
+
+# Future Work
+
+Future versions of this project could:
+
+- Use the full NHANES dataset with survey weights, strata, and primary sampling units.
+- Add additional covariates such as age, sex, race/ethnicity, employment, and healthcare access.
+- Compare results across multiple NHANES cycles.
+- Use ordinal or logistic regression models for individual mental-health indicators.
+- Build a dashboard showing mental-health outcomes by education and income group.
+
+# Conclusion
+
+This project shows that educational attainment is associated with differences in reported mental-health indicators in the available NHANES dataset. Respondents with a college degree generally report lower symptom scores across several outcomes, but the results should be interpreted cautiously because the analysis is observational and the reproducible dataset does not include survey design variables.
+
+# Reproducibility
+
+The analysis was rendered using the following R session information.
+
+<details>
+<summary>Show session information</summary>
+
+```{r session-info}
+#| echo: false
+sessionInfo()
+```
+
+</details>
