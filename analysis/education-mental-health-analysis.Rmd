@@ -44,7 +44,7 @@ The main questions are:
 The dataset contains selected NHANES education, family income, and mental-health variables. The raw data file is stored in the `data/` folder and loaded with the `here` package so the file path works consistently across machines. The mental-health variables come from selected NHANES Depression Screener items and related functioning questions, including little interest in doing things, feeling down or hopeless, trouble sleeping, thoughts of self-harm, and difficulty completing daily tasks.
 
 ```{r load-data}
-data_path <- "~/Downloads/nhanes-education-mental-health/data/NHANES_Data.csv"
+data_path <- file.path("..", "data", "NHANES_Data.csv")
 
 if (!file.exists(data_path)) {
   stop("Data file not found. Expected file at: ", normalizePath(data_path, mustWork = FALSE))
